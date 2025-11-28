@@ -8,15 +8,19 @@ const Index = () => {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-primary/10 via-background to-secondary/20 flex items-center justify-center p-4">
-      <Card className="w-full max-w-4xl shadow-2xl">
-        <CardHeader className="text-center space-y-6 pb-8">
-          <div className="mx-auto w-20 h-20 bg-primary rounded-full flex items-center justify-center">
-            <Shield className="w-12 h-12 text-primary-foreground" />
+      <Card className="w-full max-w-6xl bg-gray-200 border border-gray-600 shadow-2xl">
+        <CardHeader className="text-center space-y-4 pb-6">
+          <div className="mx-auto w-[16.5rem] h-[16.5rem] bg-primary rounded-full flex items-center justify-center overflow-hidden">
+            <img
+              src="src/assets/training.png"
+              alt="Logo"
+              className="w-full h-full object-cover rounded-full"
+            />
           </div>
           <div>
             <CardTitle className="text-4xl font-bold mb-3">Sistema de Integração</CardTitle>
             <CardTitle className="text-2xl text-primary mb-4">SetorSeguro Operações Integradas</CardTitle>
-            <CardDescription className="text-lg">
+            <CardDescription className="text-lg text-primary">
               Bem-vindo ao ambiente de integração operacional.<br />
               Escolha seu tipo de acesso para continuar.
             </CardDescription>
@@ -24,7 +28,7 @@ const Index = () => {
         </CardHeader>
         <CardContent className="space-y-6 pb-8">
           <div className="grid md:grid-cols-2 gap-6">
-            <Card 
+            <Card
               className="cursor-pointer hover:shadow-lg transition-all duration-200 hover:scale-105 border-2 hover:border-primary"
               onClick={() => navigate('/admin/login')}
             >
@@ -39,7 +43,7 @@ const Index = () => {
               </CardHeader>
             </Card>
 
-            <Card 
+            <Card
               className="cursor-pointer hover:shadow-lg transition-all duration-200 hover:scale-105 border-2 hover:border-accent"
               onClick={() => navigate('/funcionario/login')}
             >
