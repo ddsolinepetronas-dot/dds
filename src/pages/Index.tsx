@@ -12,7 +12,7 @@ const Index = () => {
         <CardHeader className="text-center space-y-4 pb-6">
           <div className="mx-auto w-[16.5rem] h-[16.5rem] bg-primary rounded-full flex items-center justify-center overflow-hidden">
             <img
-              src="/public/training.png"
+              src="/training.png"
               alt="Logo"
               className="w-full h-full object-cover rounded-full"
             />
