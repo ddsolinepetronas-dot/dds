@@ -1,0 +1,9 @@
+{
+  "tasks": {
+    "deploy": "supabase functions deploy",
+    "dev": "supabase functions serve --env-file .env"
+  },
+  "imports": {
+    "@supabase/supabase-js": "https://esm.sh/@supabase/supabase-js@2.76.1"
+  }
+}
