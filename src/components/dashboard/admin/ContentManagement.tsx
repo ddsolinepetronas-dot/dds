@@ -56,7 +56,7 @@ const ContentManagement = () => {
   const loadContents = async () => {
     try {
       setIsLoading(true);
-      
+
       const { data, error } = await supabase
         .from('dds_sessions')
         .select('*')

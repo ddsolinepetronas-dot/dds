@@ -43,10 +43,42 @@ interface Participation {
   sector?: string;
 }
 
+interface DDSDayQuestionRef {
+  id: string;
+  dds_session_id: string;
+  question_id: string;
+  question_order: number;
+  drawn_date: string;
+  created_at: string;
+  title?: string | null;
+  description?: string | null;
+  content_text?: string | null;
+  video_url?: string | null;
+}
+
+// Função para converter URLs do YouTube em URLs compatíveis com iframe
+const processYouTubeUrl = (url: string): string => {
+  if (!url) return '';
+
+  // Verifica se é uma URL do YouTube
+  const youtubeRegex = /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([^&\n?#]+)/;
+  const match = url.match(youtubeRegex);
+
+  if (match) {
+    const videoId = match[1];
+    // Retorna a URL do YouTube em formato de embed com parâmetros de segurança
+    return `https://www.youtube.com/embed/${videoId}?rel=0&showinfo=0&modestbranding=1`;
+  }
+
+  // Se não for URL do YouTube, retorna a URL original
+  return url;
+};
+
 const DDSDay = () => {
   const { user } = useAuth();
   const [currentStep, setCurrentStep] = useState(1); // 1: Conteúdo, 2: Prova, 3: Assinatura
   const [dds, setDds] = useState<DDS | null>(null);
+  const [dayQuestions, setDayQuestions] = useState<DDSDayQuestionRef[]>([]);
   const [questions, setQuestions] = useState<DDSQuestion[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [participation, setParticipation] = useState<Participation | null>(null);
@@ -109,7 +141,7 @@ const DDSDay = () => {
     try {
       setLoading(true);
 
-      // Load active DDS
+      // Load active DDS from dds_sessions to get the session ID
       const { data: ddsData, error: ddsError } = await supabase
         .from('dds_sessions')
         .select('*')
@@ -121,7 +153,54 @@ const DDSDay = () => {
 
       if (ddsData && ddsData.length > 0) {
         const currentDDS = ddsData[0] as any;
-        setDds(currentDDS);
+
+        // First, try to load questions from dds_day_questions for today's date
+        const today = new Date().toISOString().split('T')[0]; // Format: YYYY-MM-DD
+
+        const { data: dayQuestionData, error: dayQuestionError } = await supabase
+          .from('dds_day_questions')
+          .select('*')
+          .eq('dds_session_id', currentDDS.id)
+          .eq('drawn_date', today)
+          .order('question_order', { ascending: true });
+
+        if (dayQuestionError) {
+          console.error('Error loading day questions:', dayQuestionError);
+        }
+
+        setDayQuestions(dayQuestionData || []);
+
+        // CRITICAL: The DDS content should come ONLY from dds_day_questions or default values
+        // If there's content in dds_day_questions for today, use it, otherwise set defaults
+        if (dayQuestionData && dayQuestionData.length > 0) {
+          // Use the first entry that has content information
+          const contentEntry = dayQuestionData.find(entry =>
+            entry.title || entry.description || entry.content_text || entry.video_url
+          ) || dayQuestionData[0];
+
+          if (contentEntry) {
+            // Set DDS content exclusively from dds_day_questions
+            setDds({
+              id: currentDDS.id,
+              title: contentEntry.title || currentDDS.title || 'DDS do Dia',
+              description: contentEntry.description || currentDDS.description || '',
+              content_text: contentEntry.content_text || currentDDS.content_text || '',
+              video_url: contentEntry.video_url || currentDDS.video_url || '',
+              is_active: currentDDS.is_active,
+              questions_to_draw: currentDDS.questions_to_draw,
+              passing_score: currentDDS.passing_score
+            });
+          } else {
+            // Fallback to session data if no content entry found in day questions
+            setDds(currentDDS);
+          }
+        } else {
+          // If no day questions found, we still need to set a default DDS
+          // but we should ideally only use data from dds_day_questions
+          // Since no day questions exist, we'll temporarily use session data
+          // but the ideal behavior is that content is only shown if in dds_day_questions
+          setDds(currentDDS);
+        }
 
         if (user) {
           // First try to load from dds_participations to get score/status
@@ -147,7 +226,7 @@ const DDSDay = () => {
               setCurrentStep(3);
               setSignature((participationData as any).signature_data);
             }
-            // If we have participation, we assume they are done or in progress. 
+            // If we have participation, we assume they are done or in progress.
             // If they failed but signed (which is now allowed), we should show the final screen if signature exists.
             if ((participationData as any).signature_data) {
               setProcessCompleted(true);
@@ -282,23 +361,66 @@ const DDSDay = () => {
     if (!dds) return;
 
     try {
-      // Load all questions for this DDS
-      const { data: allQuestions, error: questionsError } = await supabase
-        .from('dds_questions')
+      // First, try to load questions from dds_day_questions for today's date
+      const today = new Date().toISOString().split('T')[0]; // Format: YYYY-MM-DD
+
+      const { data: dayQuestionRefs, error: dayQuestionError } = await supabase
+        .from('dds_day_questions')
         .select('*')
-        .eq('dds_session_id', dds.id);
+        .eq('dds_session_id', dds.id)
+        .eq('drawn_date', today)
+        .order('question_order', { ascending: true });
 
-      if (questionsError) throw questionsError;
+      if (dayQuestionError) {
+        console.error('Error loading day questions:', dayQuestionError);
+        toast.error(`Erro ao carregar questões do dia: ${dayQuestionError.message}`);
+        return;
+      }
 
-      if (allQuestions && allQuestions.length > 0) {
-        // Shuffle questions and take the required number
-        const shuffled = [...allQuestions].sort(() => Math.random() - 0.5);
-        const selectedQuestions = shuffled.slice(0, dds.questions_to_draw);
+      if (dayQuestionRefs && dayQuestionRefs.length > 0) {
+        // Load the actual question data based on the question IDs from dds_day_questions
+        const questionIds = dayQuestionRefs.map(ref => ref.question_id);
 
-        setQuestions(selectedQuestions);
-        setAnswers({});
+        const { data: questionsData, error: questionsError } = await supabase
+          .from('dds_questions')
+          .select('*')
+          .in('id', questionIds);
+
+        if (questionsError) throw questionsError;
+
+        // Create a map of question id to question data for efficient lookup
+        const questionMap = new Map(questionsData.map(q => [q.id, q]));
+
+        // Match the day questions order with actual question data
+        const orderedQuestions = dayQuestionRefs
+          .map(dayRef => questionMap.get(dayRef.question_id))
+          .filter(Boolean) as DDSQuestion[];
+
+        if (orderedQuestions.length > 0) {
+          setQuestions(orderedQuestions);
+          setAnswers({});
+        } else {
+          toast.error('Nenhuma questão disponível para este DDS hoje');
+        }
       } else {
-        toast.error('Nenhuma questão disponível para este DDS');
+        // Fallback: Load all questions for this DDS and randomly select (old behavior)
+        const { data: allQuestions, error: questionsError } = await supabase
+          .from('dds_questions')
+          .select('*')
+          .eq('dds_session_id', dds.id);
+
+        if (questionsError) throw questionsError;
+
+        if (allQuestions && allQuestions.length > 0) {
+          // Shuffle questions and take the required number
+          const shuffled = [...allQuestions].sort(() => Math.random() - 0.5);
+          const selectedQuestions = shuffled.slice(0, dds.questions_to_draw);
+
+          setQuestions(selectedQuestions);
+          setAnswers({});
+        } else {
+          toast.error('Nenhuma questão disponível para este DDS');
+        }
       }
     } catch (error: any) {
       console.error('Error loading questions:', error);
@@ -659,9 +781,9 @@ const DDSDay = () => {
               <CardContent className="text-center space-y-4">
                 <p className="text-lg">
                   {participation.passed ? (
-                    <>Parabéns! Você completou o DDS <strong>{dds.title}</strong></>
+                    <>Parabéns! Você completou o DDS <strong>{dayQuestions.length > 0 && dayQuestions[0]?.title ? dayQuestions[0].title : dds?.title}</strong></>
                   ) : (
-                    <>Você completou o DDS <strong>{dds.title}</strong></>
+                    <>Você completou o DDS <strong>{dayQuestions.length > 0 && dayQuestions[0]?.title ? dayQuestions[0].title : dds?.title}</strong></>
                   )}
                 </p>
                 <div className="grid grid-cols-2 gap-4 max-w-md mx-auto">
@@ -722,27 +844,54 @@ const DDSDay = () => {
           {currentStep === 1 && (
             <Card>
               <CardHeader>
-                <CardTitle>{dds.title}</CardTitle>
+                <CardTitle>
+                  {dayQuestions.length > 0 && dayQuestions[0]?.title ? dayQuestions[0].title : dds?.title}
+                </CardTitle>
               </CardHeader>
               <CardContent>
+                {/* Video player if video URL exists in day questions, fallback to DDS session */}
+                {(dayQuestions.length > 0 && dayQuestions[0]?.video_url ? dayQuestions[0].video_url : dds?.video_url) && (
+                  <div className="mb-6 aspect-video bg-black rounded-lg overflow-hidden">
+                    <iframe
+                      src={processYouTubeUrl(dayQuestions.length > 0 && dayQuestions[0]?.video_url ? dayQuestions[0].video_url! : dds?.video_url || '')}
+                      title="Vídeo do DDS"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                      className="w-full h-full"
+                      sandbox="allow-same-origin allow-scripts allow-popups allow-forms"
+                    />
+                  </div>
+                )}
+
                 <div
                   ref={contentRef}
-                  className="h-96 overflow-y-auto border rounded-lg p-6 prose max-w-none"
+                  className="h-96 overflow-y-auto border rounded-lg p-6 bg-white prose prose-sm max-w-none"
                   onScroll={handleContentScroll}
                 >
-                  <div dangerouslySetInnerHTML={{ __html: dds.description || 'Conteúdo do DDS não disponível' }} />
+                  {/* Display content from day questions if available, otherwise from DDS session */}
+                  <div
+                    className="prose prose-gray prose-p:my-2 prose-h1:text-lg prose-h1:font-bold prose-h2:text-base prose-h2:font-semibold prose-ul:my-2 prose-li:ml-4 prose-li:marker:text-primary max-w-none text-gray-700 leading-relaxed"
+                    dangerouslySetInnerHTML={{
+                      __html:
+                        (dayQuestions.length > 0 && dayQuestions[0]?.content_text)
+                          ? dayQuestions[0].content_text!
+                          : (dayQuestions.length > 0 && dayQuestions[0]?.description)
+                            ? dayQuestions[0].description!
+                            : dds?.content_text || dds?.description || 'Conteúdo do DDS não disponível'
+                    }}
+                  />
                 </div>
 
                 <div className="flex flex-col items-center mt-6">
                   <p className="mb-4 text-center">
                     {contentRead
                       ? '✓ Conteúdo lido completamente'
-                      : `Por favor, leia todo o conteúdo. Tempo decorrido: ${Math.floor(timeSpent / 60)}:${(timeSpent % 60).toString().padStart(2, '0')}`
+                      : `Por favor, leia todo o conteúdo. Tempo decorrido: ${Math.floor(timeSpent / 60)}:${(timeSpent % 60).toString().padStart(2, '0')}. Tempo mínimo: 1 minuto.`
                     }
                   </p>
                   <Button
                     onClick={startTest}
-                    disabled={!contentRead && timeSpent < 5}
+                    disabled={!contentRead && timeSpent < 60}  // Change from 5 seconds to 60 seconds (1 minute)
                     className="flex items-center"
                   >
                     <Play className="w-4 h-4 mr-2" />
@@ -756,7 +905,7 @@ const DDSDay = () => {
           {currentStep === 2 && (
             <Card>
               <CardHeader>
-                <CardTitle>Prova - {dds.title}</CardTitle>
+                <CardTitle>Prova - {dayQuestions.length > 0 && dayQuestions[0]?.title ? dayQuestions[0].title : dds?.title}</CardTitle>
                 <p className="text-muted-foreground">
                   Responda às perguntas com base no conteúdo estudado.
                   Você precisa de {dds.passing_score}% para aprovação.

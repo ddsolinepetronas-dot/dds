@@ -51,11 +51,21 @@ interface DDSPresenceDay {
   created_at: string;
 }
 
+interface DDSDayQuestion {
+  id: string;
+  dds_session_id: string;
+  question_id: string;
+  question_order: number;
+  drawn_date: string;
+  created_at: string;
+}
+
 const DDSManagement = () => {
   const [ddsList, setDdsList] = useState<DDS[]>([]);
   const [questions, setQuestions] = useState<DDSQuestion[]>([]);
   const [selectedDDS, setSelectedDDS] = useState<DDS | null>(null);
   const [attendanceList, setAttendanceList] = useState<DDSPresenceDay[]>([]);
+  const [dayQuestions, setDayQuestions] = useState<DDSDayQuestion[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'list' | 'attendance' | 'create' | 'questions'>('list');
   const [selectedAttendance, setSelectedAttendance] = useState<DDSPresenceDay | null>(null);
@@ -67,7 +77,11 @@ const DDSManagement = () => {
     title: '',
     content: '',
     questions_drawn: 5,
-    passing_score: 80
+    passing_score: 80,
+    sector: '',
+    video_url: '',
+    description: '',
+    content_text: ''
   });
   const [newQuestion, setNewQuestion] = useState({
     question: '',
@@ -119,6 +133,16 @@ const DDSManagement = () => {
 
       setQuestions(questionsData);
 
+      // Load day questions
+      const { data: dayQuestionsData, error: dayQuestionsError } = await supabase
+        .from('dds_day_questions')
+        .select('*')
+        .order('question_order', { ascending: true });
+
+      if (dayQuestionsError) throw dayQuestionsError;
+
+      setDayQuestions(dayQuestionsData);
+
       // Load attendance data from dds_presence_day
       // Load attendance data from dds_presence_day
       let attendanceData = [];
@@ -160,29 +184,79 @@ const DDSManagement = () => {
   };
 
   const createNewDDS = async () => {
-    if (!newDds.title || !newDds.content) {
+    if (!newDds.title || (!newDds.content && !newDds.content_text)) {
       toast.error('Título e conteúdo são obrigatórios');
       return;
     }
 
     try {
+      // First, create the DDS session
       const newDdsData: TablesInsert<'dds_sessions'> = {
         title: newDds.title,
-        description: newDds.content,
+        description: newDds.description || newDds.content,
+        content_text: newDds.content_text,
+        video_url: newDds.video_url,
         questions_to_draw: newDds.questions_drawn,
         passing_score: newDds.passing_score,
-        is_active: false
+        sector: newDds.sector,
+        is_active: false  // Initially inactive
       };
 
-      const { data, error } = await supabase
+      const { data: ddsSessionData, error } = await supabase
         .from('dds_sessions')
         .insert(newDdsData as any)
         .select();
 
       if (error) throw error;
 
-      toast.success('DDS criado com sucesso');
-      setNewDds({ title: '', content: '', questions_drawn: 5, passing_score: 80 });
+      // Get the newly created DDS session ID
+      const ddsSessionId = ddsSessionData[0].id;
+      const today = new Date().toISOString().split('T')[0]; // Format: YYYY-MM-DD
+
+      // Try to find any existing questions for this DDS to link to
+      const { data: questionsData } = await supabase
+        .from('dds_questions')
+        .select('id')
+        .eq('dds_session_id', ddsSessionId)
+        .limit(1);
+
+      if (questionsData && questionsData.length > 0) {
+        // If questions exist, create a dds_day_questions entry with the content
+        const { error: dayQuestionError } = await supabase
+          .from('dds_day_questions')
+          .insert({
+            dds_session_id: ddsSessionId,
+            question_id: questionsData[0].id,
+            question_order: 1,
+            drawn_date: today,
+            title: newDds.title,
+            description: newDds.description || newDds.content,
+            content_text: newDds.content_text,
+            video_url: newDds.video_url
+          });
+
+        if (dayQuestionError) {
+          console.error('Error creating day question with content:', dayQuestionError);
+          toast.error('DDS criado, mas houve um erro ao salvar o conteúdo diário. Verifique se há questões criadas para este DDS.');
+        } else {
+          toast.success('DDS e conteúdo diário criados com sucesso!');
+        }
+      } else {
+        // If no questions exist, still create a placeholder entry with content info
+        // We'll create one entry that represents the content, using a single question or waiting for questions
+        toast.success('DDS criado com sucesso. Adicione questões e publique o DDS para o dia para que o conteúdo seja exibido aos funcionários.');
+      }
+
+      setNewDds({
+        title: '',
+        content: '',
+        questions_drawn: 5,
+        passing_score: 80,
+        sector: '',
+        video_url: '',
+        description: '',
+        content_text: ''
+      });
       loadDDSData();
     } catch (error: any) {
       console.error('Error creating DDS:', error);
@@ -231,6 +305,50 @@ const DDSManagement = () => {
 
   const toggleDDSActive = async (id: string, currentActive: boolean) => {
     try {
+      if (!currentActive) {
+        // When activating, also create or update the day questions entry
+        const today = new Date().toISOString().split('T')[0]; // Format: YYYY-MM-DD
+
+        // Get the DDS session details to get the content info
+        const { data: ddsData, error: ddsError } = await supabase
+          .from('dds_sessions')
+          .select('title, description, content_text, video_url')
+          .eq('id', id)
+          .single();
+
+        if (ddsError) throw ddsError;
+
+        // Check if questions exist for this DDS
+        const { data: questionsData, error: questionsError } = await supabase
+          .from('dds_questions')
+          .select('id')
+          .eq('dds_session_id', id)
+          .limit(1);
+
+        if (questionsError) throw questionsError;
+
+        if (questionsData && questionsData.length > 0) {
+          // If questions exist, update or create the day questions entry with content
+          const { error: dayQuestionError } = await supabase
+            .from('dds_day_questions')
+            .upsert({
+              dds_session_id: id,
+              question_id: questionsData[0].id,
+              question_order: 1,
+              drawn_date: today,
+              title: ddsData.title,
+              description: ddsData.description,
+              content_text: ddsData.content_text,
+              video_url: ddsData.video_url
+            });
+
+          if (dayQuestionError) {
+            console.error('Error updating day question with content:', dayQuestionError);
+            toast.error('DDS ativado, mas houve um erro ao atualizar o conteúdo diário.');
+          }
+        }
+      }
+
       const { error } = await (supabase
         .from('dds_sessions') as any)
         .update({ is_active: !currentActive })
@@ -286,6 +404,7 @@ const DDSManagement = () => {
     setSelectedAttendance(attendance);
     setIsAttendanceDetailOpen(true);
   };
+
 
   return (
     <div className="space-y-6">
@@ -550,43 +669,92 @@ const DDSManagement = () => {
             </TabsContent>
 
             <TabsContent value="create">
-              <div className="grid grid-cols-1 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="title">Título do DDS</Label>
-                  <Input
-                    id="title"
-                    value={newDds.title}
-                    onChange={(e) => setNewDds({ ...newDds, title: e.target.value })}
-                    placeholder="Ex: Uso Correto de Escadas"
-                  />
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="sector">Setor</Label>
+                    <Select value={newDds.sector} onValueChange={(value) => setNewDds({ ...newDds, sector: value })}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Selecione o setor" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="portaria1">Portaria 1</SelectItem>
+                        <SelectItem value="portaria2">Portaria 2</SelectItem>
+                        <SelectItem value="balanca">Balança 1 e 2</SelectItem>
+                        <SelectItem value="cftv">Central de CFTV</SelectItem>
+                        <SelectItem value="vigilancia">Vigilância</SelectItem>
+                        <SelectItem value="ssma">SSMA (Saúde, Segurança e Meio Ambiente)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="title">Título</Label>
+                    <Input
+                      id="title"
+                      value={newDds.title}
+                      onChange={(e) => setNewDds({ ...newDds, title: e.target.value })}
+                      placeholder="Ex: Módulo 1 - Fundamentos de Segurança do Trabalho"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Título do conteúdo de DDS
+                    </p>
+                  </div>
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="content">Conteúdo do DDS</Label>
+                  <Label htmlFor="description">Descrição</Label>
+                  <Input
+                    id="description"
+                    value={newDds.description}
+                    onChange={(e) => setNewDds({ ...newDds, description: e.target.value })}
+                    placeholder="Ex: Política de SSMA"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Descrição resumida do conteúdo
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="video_url">URL do Vídeo</Label>
+                  <Input
+                    id="video_url"
+                    value={newDds.video_url}
+                    onChange={(e) => setNewDds({ ...newDds, video_url: e.target.value })}
+                    placeholder="https://www.youtube.com/watch?v=..."
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Insira URLs do YouTube ou Vimeo. Ex: https://www.youtube.com/watch?v=XXX
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="content_text">Conteúdo Textual</Label>
                   <Textarea
-                    id="content"
-                    value={newDds.content}
-                    onChange={(e) => setNewDds({ ...newDds, content: e.target.value })}
-                    placeholder="Conteúdo do DDS (vídeo ou texto)"
+                    id="content_text"
+                    value={newDds.content_text}
+                    onChange={(e) => setNewDds({ ...newDds, content_text: e.target.value })}
+                    placeholder="Descreva os procedimentos e informações importantes..."
                     rows={4}
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-2">
-                    <Label htmlFor="questions_drawn">Número de Questões a Sortear</Label>
+                    <Label htmlFor="questions_drawn">Quantidade de Questões</Label>
                     <Input
                       id="questions_drawn"
                       type="number"
                       value={newDds.questions_drawn}
                       onChange={(e) => setNewDds({ ...newDds, questions_drawn: parseInt(e.target.value) || 5 })}
                       min="1"
-                      max="20"
+                      max="50"
                     />
+                    <p className="text-xs text-muted-foreground">
+                      Número de questões a serem sorteadas na prova
+                    </p>
                   </div>
-
                   <div className="space-y-2">
-                    <Label htmlFor="passing_score">Critério de Aprovação (%)</Label>
+                    <Label htmlFor="passing_score">Nota de Corte (%)</Label>
                     <Input
                       id="passing_score"
                       type="number"
@@ -595,6 +763,9 @@ const DDSManagement = () => {
                       min="1"
                       max="100"
                     />
+                    <p className="text-xs text-muted-foreground">
+                      Percentual necessário para aprovação
+                    </p>
                   </div>
                 </div>
 

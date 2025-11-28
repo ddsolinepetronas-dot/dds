@@ -231,6 +231,44 @@ export type Database = {
           created_at?: string
         }
       }
+      dds_day_questions: {
+        Row: {
+          id: string
+          dds_session_id: string
+          question_id: string
+          question_order: number
+          drawn_date: string
+          created_at: string
+          title: string | null
+          description: string | null
+          content_text: string | null
+          video_url: string | null
+        }
+        Insert: {
+          id?: string
+          dds_session_id: string
+          question_id: string
+          question_order: number
+          drawn_date?: string
+          created_at?: string
+          title?: string | null
+          description?: string | null
+          content_text?: string | null
+          video_url?: string | null
+        }
+        Update: {
+          id?: string
+          dds_session_id?: string
+          question_id?: string
+          question_order?: number
+          drawn_date?: string
+          created_at?: string
+          title?: string | null
+          description?: string | null
+          content_text?: string | null
+          video_url?: string | null
+        }
+      }
       feedbacks: {
         Row: {
           id: string
